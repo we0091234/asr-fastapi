@@ -1,0 +1,8 @@
+.claude/
+.venv/
+logs/
+temp_uploads/
+.mcp.json
+CLAUDE.md
+SERVICE_GUIDE.md
+UPLOAD_CLIENT.md
