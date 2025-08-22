@@ -3,10 +3,10 @@ import os
 import time
 
 file_path =r"audios/123.mp3"
-url = "http://127.0.0.1:8000/transcribe"
+url = "http://127.0.0.1:9050/asr"
 time1 = time.time()
 with open(file_path, 'rb') as f:
-    files = {'file': (os.path.basename(file_path), f, 'audio/mpeg')}
+    files = {'audio': (os.path.basename(file_path), f, 'audio/mpeg')}
     # data = {
     #             'language': "auto",
     #             'use_itn': True,
@@ -18,4 +18,4 @@ with open(file_path, 'rb') as f:
     
     response = requests.post(url, files=files)
     time_gap = time.time() - time1
-    print(response.json(),time_gap," s")
+    print(response.status_code,response.json(),time_gap," s")

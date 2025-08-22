@@ -204,7 +204,7 @@ temp_uploads/*
 # start.sh
 start.bat
 example_usage.py
-funasr_demo.py
+# funasr_demo.py
 # simple_requests.py
 upload_audio.py
 curl.sh

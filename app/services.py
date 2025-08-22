@@ -1,13 +1,13 @@
 import os
 import time
 import asyncio
+import re
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional
 from funasr import AutoModel
 from funasr.utils.postprocess_utils import rich_transcription_postprocess
 
-from .models import TranscriptionRequest, TranscriptionResponse
-from .utils import config, app_logger, log_error, validate_audio_file
+from .utils import app_logger
 
 
 class SpeechRecognitionService:
@@ -23,145 +23,91 @@ class SpeechRecognitionService:
         try:
             app_logger.info("开始加载语音识别模型...")
             
-            # 检查模型目录是否存在
-            if not os.path.exists(config.model_dir):
-                raise FileNotFoundError(f"模型目录不存在: {config.model_dir}")
-            
-            if not os.path.exists(config.vad_model):
-                raise FileNotFoundError(f"VAD模型目录不存在: {config.vad_model}")
+            # 使用与 funasr_demo.py 相同的模型配置
+            model_dir = "./SenseVoiceSmall"
+            vad_model = "./speech_fsmn_vad_zh-cn-16k-common-pytorch"
             
             # 加载模型
             self.model = AutoModel(
-                model=config.model_dir,
-                vad_model=config.vad_model,
-                vad_kwargs={"max_single_segment_time": config.max_single_segment_time},
-                device=config.device,
+                model=model_dir,
+                vad_model=vad_model,
+                vad_kwargs={"max_single_segment_time": 30000},
+                device="cuda:0",
             )
             
             self.model_loaded = True
             app_logger.info("语音识别模型加载成功")
             
         except Exception as e:
-            log_error(e, {"action": "load_model"})
+            app_logger.error(f"模型加载失败: {e}")
             self.model_loaded = False
             raise
     
-    async def transcribe_audio(
-        self, 
-        audio_path: str, 
-        request: TranscriptionRequest
-    ) -> TranscriptionResponse:
+    async def transcribe_audio(self, audio_path: str, original_filename: str = None) -> str:
         """异步语音识别"""
-        start_time = time.time()
-        
         try:
             # 验证模型是否已加载
             if not self.model_loaded:
-                return TranscriptionResponse(
-                    success=False,
-                    error="模型未加载",
-                    error_code=500
-                )
+                raise Exception("模型未加载")
             
-            # 验证音频文件
-            is_valid, error_msg = validate_audio_file(audio_path, config.max_file_size)
-            if not is_valid:
-                return TranscriptionResponse(
-                    success=False,
-                    error=error_msg,
-                    error_code=400
-                )
+            # 验证音频文件是否存在
+            if not os.path.exists(audio_path):
+                raise Exception(f"音频文件不存在: {audio_path}")
             
-            app_logger.info(f"开始处理音频文件: {audio_path}")
+            app_logger.info(f"开始处理音频文件: {original_filename} -> {audio_path}")
             
             # 在单独的线程中运行模型推理
             loop = asyncio.get_event_loop()
+            inference_start_time = time.time()
             result = await loop.run_in_executor(
                 None, 
                 self._run_inference, 
-                audio_path, 
-                request
+                audio_path
             )
+            inference_end_time = time.time()
+            inference_duration = inference_end_time - inference_start_time
             
-            processing_time = time.time() - start_time
+            app_logger.info(f"模型推理完成: {original_filename}, 推理耗时: {inference_duration:.3f}s")
             
             if result is None:
-                return TranscriptionResponse(
-                    success=False,
-                    error="语音识别失败",
-                    error_code=500,
-                    processing_time=processing_time
-                )
+                raise Exception("语音识别失败")
             
-            return TranscriptionResponse(
-                success=True,
-                text=result["text"],
-                processing_time=processing_time,
-                language_detected=result.get("language", "unknown")
-            )
+            return result
             
         except Exception as e:
-            processing_time = time.time() - start_time
-            log_error(e, {
-                "action": "transcribe_audio",
-                "audio_path": audio_path,
-                "request": request.dict()
-            })
-            
-            return TranscriptionResponse(
-                success=False,
-                error=f"处理失败: {str(e)}",
-                error_code=500,
-                processing_time=processing_time
-            )
+            app_logger.error(f"语音识别失败: {e}")
+            raise
     
-    def _run_inference(self, audio_path: str, request: TranscriptionRequest) -> Optional[Dict[str, Any]]:
+    def _run_inference(self, audio_path: str) -> Optional[str]:
         """运行模型推理"""
         try:
-            # 运行模型推理
+            # 运行模型推理，使用与 funasr_demo.py 相同的参数
             res = self.model.generate(
                 input=audio_path,
                 cache={},
-                language=request.language.value,
-                use_itn=request.use_itn,
-                batch_size_s=request.batch_size_s,
-                merge_vad=request.merge_vad,
-                merge_length_s=request.merge_length_s,
+                language="auto",  # "zn", "en", "yue", "ja", "ko", "nospeech"
+                use_itn=True,
+                batch_size_s=60,
+                merge_vad=True,
+                merge_length_s=15,
             )
             
-            if not res or len(res) == 0:
+            if not res or len(res) ==0:
                 return None
             
-            # 后处理结果
-            text = rich_transcription_postprocess(res[0]["text"])
+            # 使用 rich_transcription_postprocess 进行后处理
+            asr_text = rich_transcription_postprocess(res[0]["text"])
             
-            # 尝试检测语言（如果模型支持）
-            detected_language = request.language.value
-            if "language" in res[0]:
-                detected_language = res[0]["language"]
+            # 移除表情符号和特殊符号，保留中文、英文、数字和常用标点符号
+            # 保留中文标点：，。！？；：""''（）【】《》、·～
+            # 保留英文标点：,.!?;:()[]{}-_
+            asr_text = re.sub(r'[^\u4e00-\u9fff\u3400-\u4dbf\u20000-\u2a6df\u2a700-\u2b73f\u2b740-\u2b81f\u2b820-\u2ceaf\uf900-\ufaff\u3300-\u33ff\ufe30-\ufe4f\uf900-\ufaff\u2f800-\u2fa1f\a-zA-Z0-9\s\,\.\!\?\;\:\"\'\(\)\[\]\{\}\-\_\u3000\u3001\u3002\uff0c\uff0e\uff1b\uff1a\uff01\uff1f\u3010\u3011\u300a\u300b\u3008\u3009\u2014\u201c\u201d\u2018\u2019]', '', asr_text)
             
-            return {
-                "text": text,
-                "language": detected_language,
-                "raw_result": res[0]
-            }
+            return asr_text
             
         except Exception as e:
-            log_error(e, {
-                "action": "_run_inference",
-                "audio_path": audio_path
-            })
+            app_logger.error(f"模型推理失败: {e}")
             return None
-    
-    def get_model_info(self) -> Dict[str, Any]:
-        """获取模型信息"""
-        return {
-            "model_loaded": self.model_loaded,
-            "model_dir": config.model_dir,
-            "vad_model": config.vad_model,
-            "device": config.device,
-            "max_single_segment_time": config.max_single_segment_time
-        }
     
     def health_check(self) -> bool:
         """健康检查"""

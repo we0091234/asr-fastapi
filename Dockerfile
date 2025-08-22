@@ -17,6 +17,7 @@ RUN apt-get update && apt-get install -y \
     libpoppler-dev \
     libpoppler-cpp-dev \
     software-properties-common \
+    ffmpeg\
 && add-apt-repository ppa:deadsnakes/ppa -y \
 && apt-get update \
 && apt-get install -y \
